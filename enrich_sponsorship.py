@@ -71,6 +71,7 @@ import requests
 
 import filters
 from config_loader import load_config
+from posting_page import closed_marker, decoded_text
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / "startup_radar.db"
@@ -166,33 +167,6 @@ _DOC_OFFER = [
 _REFUSE_RE = [re.compile(p) for p in _REFUSE]
 _OFFER_RE = [re.compile(p) for p in _OFFER]
 _DOC_OFFER_RE = [re.compile(p) for p in _DOC_OFFER]
-
-
-def decoded_text(resp) -> str:
-    """The response body, decoded by what the bytes are rather than what the
-    header omits.
-
-    `requests` falls back to ISO-8859-1 for any `text/*` response whose
-    Content-Type carries no charset, because RFC 2616 said to. Modern pages are
-    UTF-8, so that fallback turns every non-ASCII character into mojibake: an
-    en dash becomes "\u00e2\u20ac\u201c", a curly apostrophe "\u00e2\u20ac\u2122",
-    a registered mark "\u00c2\u00ae".
-
-    Guardant Health's Workday page produced 78 such characters on 2026-12-11,
-    inside the JSON-LD block the posting body is read from, and Visa and Samsung
-    were affected the same day. Five bodies already stored in job_matches carry
-    the damage. It matters twice over: the stored text is what the lens reads,
-    and a sponsorship or years sentence with a dash in it is evidence quoted
-    back to a human.
-
-    Only sniff when the header is silent. A server that states a charset is
-    believed: it knows what it encoded, and overriding a declared legacy
-    encoding would break the handful of pages that really are Latin-1.
-    """
-    content_type = (resp.headers.get("content-type") or "").lower()
-    if "charset" not in content_type:
-        resp.encoding = resp.apparent_encoding or "utf-8"
-    return resp.text
 
 
 def _strip_html(raw: str) -> str:
@@ -526,6 +500,16 @@ def _fetch(row: dict) -> tuple[dict, str | None, str, str, str]:
     # stored as description_text would read, to the lens, exactly like a posting
     # that mentions none of its signals.
     if len(text) < 400:
+        # A stub page that says the posting has closed is not a failed read, and
+        # calling it "too thin" sends the row back for another fetch on every
+        # subsequent run. Twelve rows across three December screens were closed
+        # postings reported this way. The marker is only trusted on a page this
+        # short: a full posting can mention "applications are now closed" about
+        # something else entirely, and at 5,000 characters there is no reason to
+        # guess.
+        gone = closed_marker(text)
+        if gone:
+            return row, None, "", f"closed: {gone}", ""
         return row, None, "", f"{via} too thin", ""
     stance, evidence = classify(text)
     if stance is None:

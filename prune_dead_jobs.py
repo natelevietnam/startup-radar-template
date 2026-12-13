@@ -26,35 +26,13 @@ import requests
 
 import database
 from config_loader import load_config
+from posting_page import closed_marker, decoded_text
 
 _UA = {
     "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"),
     "Accept-Language": "en-US,en;q=0.9",
 }
-
-# Strong "this posting is gone" markers on a 200 page (lowercased substring match).
-#
-# Every entry must be a phrase that can only mean the posting itself is gone.
-# Bare "expired" is deliberately NOT here: it also appears in "your session has
-# expired" on a login wall and in unrelated body copy, and a login wall is the
-# one thing we must never read as a dead posting.
-_DEAD_TXT = (
-    "no longer available", "no longer accepting", "position has been filled",
-    "this job is no longer", "posting is closed", "job not found", "req is closed",
-    "this role is no longer", "not currently accepting", "position is no longer",
-    "this position is closed", "opening is no longer", "404 - not found",
-    "page not found", "oops! we can't find",
-    # Expiry wording (added 2026-09-11). Boards that keep an expired req
-    # reachable say so in the body and still return 200, so nothing above
-    # catches them.
-    "this job post has expired", "this job posting has expired",
-    "this posting has expired", "this job has expired",
-    "this position has expired", "this listing has expired",
-    "this job ad has expired", "job posting has expired",
-    "posting has now expired", "this vacancy has expired",
-    "the application deadline has passed", "applications are now closed",
-)
 
 _TIMEOUT = 12
 _WORKERS = 4  # low: LinkedIn 429s aggressively above this
@@ -189,10 +167,9 @@ def _probe_linkedin(url: str):
         if resp.status_code in (404, 410):
             return True, f"linkedin HTTP {resp.status_code}"
         if resp.status_code == 200:
-            body = resp.text[:200_000].lower()
-            for marker in _DEAD_TXT:
-                if marker in body:
-                    return True, f"linkedin 200 but '{marker}'"
+            marker = closed_marker(decoded_text(resp)[:200_000])
+            if marker:
+                return True, f"linkedin 200 but '{marker}'"
             # Deliberately not "...live": see the docstring. Absence of a
             # closed marker on LinkedIn is not evidence the posting is open.
             return False, "linkedin 200, closed state not visible to anonymous fetch"
@@ -234,10 +211,9 @@ def _classify(row: dict) -> tuple[dict, bool, str]:
             # the resulting page is a healthy 200 with no closed-marker text.
             if "error=true" in resp.url:
                 return row, True, "redirected to board index (error=true)"
-            body = resp.text[:200_000].lower()
-            for marker in _DEAD_TXT:
-                if marker in body:
-                    return row, True, f"200 but '{marker}'"
+            marker = closed_marker(decoded_text(resp)[:200_000])
+            if marker:
+                return row, True, f"200 but '{marker}'"
             return row, False, "HTTP 200"
         return row, False, f"HTTP {code}"  # blocked / transient — keep
     except Exception as e:  # timeout, connection error, etc. — keep

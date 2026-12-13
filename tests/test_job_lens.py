@@ -282,14 +282,30 @@ def test_missing_description_is_reported_not_guessed():
 
 
 def test_score_is_clamped_to_the_cap():
+    """The clamp is a property of the code; whether the live weights can reach
+    the cap is a property of the config. This asserted both at once, so tuning
+    tier_points broke it — the components summed to 104 at tier_1=40 and to 94
+    at 30. Scored here against weights chosen to exceed the cap, so it tests the
+    clamp and nothing else.
+    """
+    cfg = dict(CFG)
+    cfg["tier_points"] = {**CFG["tier_points"], "tier_1": CFG["score_cap"] + 50}
     p = dict(load("deployment_strategist"))
-    # Every component at once: tier 1, Bay Area, above target, sponsored, fresh,
-    # and a body stuffed with every strong signal in the config.
+    p["description_text"] = " ".join(CFG["description_signals"]["strong"]
+                                     + CFG["description_signals"]["weak"])
+    r = job_lens.score_posting(p, cfg, target_locations=TARGET_LOCATIONS, today=TODAY)
+    assert r.score == CFG["score_cap"]
+    assert "clamped" in reasons_text(r)
+
+
+def test_the_live_weights_never_exceed_the_cap():
+    """And the config half, stated as its own question: every component at once,
+    under the weights actually configured, must not need clamping."""
+    p = dict(load("deployment_strategist"))
     p["description_text"] = " ".join(CFG["description_signals"]["strong"]
                                      + CFG["description_signals"]["weak"])
     r = job_lens.score_posting(p, CFG, target_locations=TARGET_LOCATIONS, today=TODAY)
-    assert r.score == CFG["score_cap"]
-    assert "clamped" in reasons_text(r)
+    assert r.score <= CFG["score_cap"]
 
 
 def test_signal_caps_hold():

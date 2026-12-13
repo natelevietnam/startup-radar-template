@@ -27,8 +27,15 @@ Four things the classifier is careful about, each learned from a real posting:
   * C3.ai does the same in the negative: "authorized to work in the United
     States without the need for current or future company sponsorship".
   * Job boards inject their own guesses — "Stedi has a track record of offering
-    H1B sponsorships" is the aggregator talking, not the employer, and it is a
-    positive signal rather than a refusal.
+    H1B sponsorships" is the aggregator talking, not the employer. It is read
+    as neither a refusal nor an offer: it says what the company has filed in
+    past years, which is not a statement about this role. Treating it as an
+    offer was wrong in both directions, and one row proved both at once on
+    2026-12-07: Jobright's page for a Venmo req claimed the track record while
+    PayPal's own posting for its sibling req said "Visa Sponsorship through
+    PayPal is not available for this position now or any time in the future".
+    As a document-level offer the claim also masked any real refusal in the
+    same body, because a document-level match beats sentence-level reading.
 
 Where an ATS publishes a job-board API, ask it instead of reading HTML: the
 answer is the authoritative posting text and is immune to client rendering.
@@ -94,6 +101,15 @@ _REFUSE = [
     r"\bcannot sponsor\b",
     r"\bno (visa |work )?sponsorship\b",
     r"\bsponsorship is not (available|offered|provided|possible)\b",
+    # The same sentence with the employer's name wedged into it. PayPal writes
+    # "Visa Sponsorship through PayPal is not available for this position now
+    # or any time in the future", and the pattern above needs "sponsorship is"
+    # adjacent, so the flattest refusal on the board read as silence. It only
+    # ever read as an OFFER before 2026-12-07, because Jobright's H1B filing
+    # history sat in `_DOC_OFFER` and outranked every sentence in the body.
+    # Checked against every stored body and the 100 read on 2026-12-07: this
+    # matches PayPal's row and Affirm's (already caught) and nothing else.
+    r"\bsponsorship\b[^.]{0,40}\bis not (available|offered|provided|possible)\b",
     # Label form, no verb: Wellfound renders a structured field as
     # "Visa Sponsorship Not Available". The pattern above needs the "is" and
     # missed it, while the OFFER list already matched the positive label
@@ -131,11 +147,20 @@ _OFFER = [
 # A clear offer ANYWHERE in the document beats a sentence-level refusal match.
 # This is what keeps Anthropic's "we aren't able to sponsor every role" hedge
 # from reading as a refusal.
+#
+# Every pattern here must be the EMPLOYER speaking about THIS role, because a
+# document-level match is the strongest signal in this module: it overrides
+# every refusal sentence in the body. An aggregator's H1B filing history does
+# not qualify. "<Company> has a track record of offering H1B sponsorships,
+# with 1192 in 2026" was in this list until 2026-12-07 and was carrying 168 of
+# the board's 187 `offered` verdicts on its own — against 19 that were an
+# employer's own words — including rows whose postings refuse sponsorship
+# outright. The sentence now falls through to `classify`, matches nothing, and
+# the row reads as silent, which is what an aggregator's guess is worth.
 _DOC_OFFER = [
     r"\bvisa sponsorship:?\s*we do sponsor\b",
     r"\bwe do sponsor visas\b",
     r"\b(visa|green.card)[^.]{0,30}sponsorship available\b",
-    r"\bhas a track record of offering h1b sponsorships\b",
 ]
 
 _REFUSE_RE = [re.compile(p) for p in _REFUSE]

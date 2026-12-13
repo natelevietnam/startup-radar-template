@@ -66,6 +66,7 @@ import re
 import sqlite3
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import requests
 
@@ -247,16 +248,58 @@ def _strip_chrome(text: str) -> str:
 
 
 # --- posting text, authoritative source first ------------------------------
-def _text_greenhouse(url: str):
-    m = re.search(r"greenhouse\.io/(?:embed/job_app\?for=)?([^/?#]+)/jobs/(\d+)", url)
-    if not m:
+def _greenhouse_body(token: str, job_id: str):
+    try:
+        resp = requests.get(
+            f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs/{job_id}",
+            headers=_UA, timeout=_TIMEOUT)
+    except requests.RequestException:
         return None
-    token, job_id = m.groups()
-    resp = requests.get(f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs/{job_id}",
-                        headers=_UA, timeout=_TIMEOUT)
     if resp.status_code != 200:
         return None
-    return "greenhouse-api", _strip_html(resp.json().get("content", ""))
+    try:
+        content = resp.json().get("content", "")
+    except ValueError:
+        return None
+    body = _strip_html(content)
+    return body or None
+
+
+def _text_greenhouse(url: str):
+    """Greenhouse's board API, for a URL that names the board.
+
+    Two shapes reach this: a boards.greenhouse.io URL, and an employer's own
+    careers page carrying `gh_jid`. The second is the one that needed work —
+    seatgeek.com/jobs/8469078?gh_jid=8469078 answers HTTP 403 to a plain fetch
+    while the API returns the requisition in full, and the board token turns out
+    to be nothing more than the host's own name.
+
+    The token is therefore guessed, in a fixed order, and the first that answers
+    200 wins: an explicit `board=` parameter, then the host's first label, then
+    that label with "systems" appended — SambaNova publishes as
+    `sambanovasystems`, which is the only exception the board has produced in
+    four months. A wrong guess costs one 404 and nothing else.
+    """
+    m = re.search(r"greenhouse\.io/(?:embed/job_app\?for=)?([^/?#]+)/jobs/(\d+)", url)
+    if m:
+        body = _greenhouse_body(*m.groups())
+        return ("greenhouse-api", body) if body else None
+
+    query = parse_qs(urlparse(url).query)
+    job_id = (query.get("gh_jid") or [None])[0]
+    if not job_id or not job_id.isdigit():
+        return None
+    host = (urlparse(url).hostname or "").removeprefix("www.")
+    label = host.split(".")[0]
+    seen = []
+    for token in ((query.get("board") or [None])[0], label, label + "systems"):
+        if not token or token in seen:
+            continue
+        seen.append(token)
+        body = _greenhouse_body(token, job_id)
+        if body:
+            return f"greenhouse-jid/{token}", body
+    return None
 
 
 def _text_ashby(url: str):
@@ -541,8 +584,47 @@ def _text_linkedin(raw: str):
 _HTML_SOURCES = (_text_jsonld, _text_next_data, _text_phenom, _text_linkedin)
 
 
+def _text_oracle(url: str):
+    """Oracle Cloud HCM's recruiting REST API.
+
+    The careers page strips to about twenty characters — it is a client-rendered
+    shell like Workday's — but the requisition is readable without a key.
+
+    The prose is split across three fields and all three are needed: a posting
+    whose years bar lives in `ExternalQualificationsStr` reads as a description
+    with no requirements if only the first is taken.
+    """
+    m = re.search(r"https?://([^./]+)\.fa\.(?:ocs|oraclecloud)[^/]*\.com/.*?/job/(\d+)", url)
+    if not m:
+        return None
+    tenant, req_id = m.groups()
+    api = (f"https://{tenant}.fa.ocs.oraclecloud.com/hcmRestApi/resources/latest/"
+           f"recruitingCEJobRequisitionDetails?expand=all"
+           f"&finder=ById;Id=%22{req_id}%22,siteNumber=CX_1")
+    try:
+        resp = requests.get(api, headers={**_UA, "Accept": "application/json"},
+                            timeout=_TIMEOUT)
+    except requests.RequestException:
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        items = resp.json().get("items") or []
+    except ValueError:
+        return None
+    parts = []
+    for item in items:
+        for field in ("ExternalDescriptionStr", "ExternalResponsibilitiesStr",
+                      "ExternalQualificationsStr"):
+            value = item.get(field)
+            if value:
+                parts.append(_strip_html(str(value)))
+    body = " ".join(p for p in parts if p)
+    return ("oracle-hcm", body) if body else None
+
+
 _TEXT_SOURCES = (_text_greenhouse, _text_ashby, _text_smartrecruiters,
-                 _text_wellfound, _text_workday)
+                 _text_wellfound, _text_workday, _text_oracle)
 
 
 # The posting body, as stored on job_matches.description_text. Capped because

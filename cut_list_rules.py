@@ -53,6 +53,31 @@ RETIRED_BUCKETS = {
 }
 
 
+# Lines the review record has SETTLED, as opposed to buckets it has retired.
+#
+# A cut carrying one of these is not a judgement call and must not be marked as
+# one. The distinction is the one the 2026-12-13 review drew, and it is the
+# whole reason this entry exists: the page offered two consultancy rows as
+# marked judgement calls and asked outright whether the line should become a
+# rule. Both were cut. Marking them again would be asking a question that has
+# been answered.
+#
+# A line gets in here only on a direct review, never on inference from a run of
+# accepted cuts — the same review kept 3213 Visa, an UNMARKED cut that rested on
+# the employer's own sentence about the craft, which is how we know that being
+# right nine times is not the same as being settled.
+SETTLED_LINES = {
+    "consultancy": (
+        "an IT-services or professional-services firm whose listed work is "
+        "delivery — backlog, UAT, sprint ceremony, a vendor platform to "
+        "configure — is a cut on the surface, unmarked. Settled 2026-12-13, "
+        "when both marked consultancy rows were cut (3197 Meditology, 3198 Sky "
+        "Solutions). Never once reversed across Leidos twice, Deloitte twice, "
+        "Accenture three times, EY four times, Slalom and HCLTech"
+    ),
+}
+
+
 def band_floor(cfg: dict | None = None) -> int | None:
     """The bottom of the target band — the bar this rule is about."""
     targets = (cfg or load_config()).get("targets", {}) or {}
@@ -64,7 +89,9 @@ def violations(cuts) -> list[str]:
     """Return one message per cut that breaks a rule here.
 
     `cuts` is any iterable of mappings carrying at least `id` and `bucket`;
-    the round's own row table is passed straight in.
+    the round's own row table is passed straight in. Two optional keys are
+    read where a round supplies them: `line`, naming a settled line from
+    SETTLED_LINES, and `judgment`, the round's own mark.
     """
     out = []
     for cut in cuts:
@@ -72,6 +99,14 @@ def violations(cuts) -> list[str]:
         if bucket in RETIRED_BUCKETS:
             out.append("%s: bucket %r is retired — %s" % (
                 cut.get("id"), bucket, RETIRED_BUCKETS[bucket]))
+        line = str(cut.get("line") or "")
+        if line and line not in SETTLED_LINES:
+            out.append("%s: %r is not a settled line — the record settles a "
+                       "line, a round does not" % (cut.get("id"), line))
+        elif line and cut.get("judgment"):
+            out.append("%s: the %s line is settled, so this cut must not carry "
+                       "a judgement mark — %s" % (
+                           cut.get("id"), line, SETTLED_LINES[line]))
     return out
 
 

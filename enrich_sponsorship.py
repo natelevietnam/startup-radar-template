@@ -445,6 +445,102 @@ def _text_jsonld(raw: str):
     return ("ld+json", best) if best else None
 
 
+# --- three more blobs a page carries, read the same way ----------------------
+#
+# Same principle as the JSON-LD block above and the same cost — nothing — because
+# `_fetch` already holds the HTML. Each of these is a board whose posting text
+# never survives `_strip_html`, found by reading postings by hand across the
+# December screens.
+
+_NEXT_DATA = re.compile(r'(?is)<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>')
+# Phenom-hosted career sites (schwabjobs.com and many other large employers)
+# assign the whole requisition to a JS global. The assignment is terminated by a
+# semicolon followed by either another `phApp` statement or the end of the block.
+_PHENOM_DDO = re.compile(r"(?s)phApp\.ddo\s*=\s*(\{.*?\})\s*;\s*(?:phApp|window|</script>)")
+# LinkedIn's guest job view carries no JSON-LD at all. The posting prose is in
+# one div, and nothing else on the page uses that class.
+_LINKEDIN_MARKUP = re.compile(
+    r'(?is)<div class="[^"]*show-more-less-html__markup[^"]*"[^>]*>(.*?)</div>')
+
+
+def _deep_longest_string(node, keys: tuple) -> str:
+    """The longest string under any of `keys`, anywhere in a nested structure.
+
+    These blobs are large and their shape is not documented by either vendor, so
+    walking for the longest description beats indexing a path that will move.
+    """
+    best = ""
+
+    def walk(value):
+        nonlocal best
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if isinstance(child, str) and key.lower() in keys and len(child) > len(best):
+                    best = child
+                else:
+                    walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(node)
+    return best
+
+
+def _text_next_data(raw: str):
+    """Next.js pages keep the posting in `__NEXT_DATA__` — Jobright's, when it
+    serves a page with no JSON-LD on it."""
+    m = _NEXT_DATA.search(raw or "")
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return None
+    body = _strip_html(_deep_longest_string(
+        data, ("description", "jobdescription", "content", "body", "text")))
+    return ("next-data", body) if body else None
+
+
+def _text_phenom(raw: str):
+    """Phenom career sites assign the requisition to `phApp.ddo`."""
+    if "phApp.ddo" not in (raw or ""):
+        return None
+    m = _PHENOM_DDO.search(raw)
+    if not m:
+        return None
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return None
+    body = _strip_html(_deep_longest_string(
+        data, ("description", "jobdescription", "descriptionteaser")))
+    return ("phenom-ddo", body) if body else None
+
+
+def _text_linkedin(raw: str):
+    """LinkedIn's guest job view.
+
+    The field notes said for weeks to treat LinkedIn rows as unreadable, because
+    the job view answers 429. It does — but to volume, not to the request: one
+    paced fetch on 2026-12-11 returned a Factory posting in full, 4,130
+    characters, from a page carrying no JSON-LD whatsoever. A 429 is "come back
+    later", and `_fetch` already reports it as HTTP 429 and leaves the row NULL
+    for the next run. This reads the page when one does come back.
+    """
+    m = _LINKEDIN_MARKUP.search(raw or "")
+    if not m:
+        return None
+    body = _strip_html(m.group(1))
+    return ("linkedin-markup", body) if body else None
+
+
+# Tried in order against HTML already fetched, before the whole-page strip.
+# Structured data first because it is a standard; the rest are one vendor's
+# private shape each and are keyed to a marker only that vendor emits.
+_HTML_SOURCES = (_text_jsonld, _text_next_data, _text_phenom, _text_linkedin)
+
+
 _TEXT_SOURCES = (_text_greenhouse, _text_ashby, _text_smartrecruiters,
                  _text_wellfound, _text_workday)
 
@@ -486,9 +582,11 @@ def _fetch(row: dict) -> tuple[dict, str | None, str, str, str]:
             # JSON-LD description is one posting's own text, so running it
             # through that could only do harm — the same reason the ATS
             # readers skip it.
-            got = _text_jsonld(raw)
-            if got and len(got[1]) >= 400:
-                via, text = got
+            for source in _HTML_SOURCES:
+                got = source(raw)
+                if got and len(got[1]) >= 400:
+                    via, text = got
+                    break
             else:
                 via, text = "html", _strip_chrome(_strip_html(raw))
     except Exception as exc:                       # timeout, DNS, TLS — unreadable

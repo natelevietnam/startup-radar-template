@@ -19,7 +19,7 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -34,6 +34,10 @@ _UA = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+# How recently a board poll must have seen a posting for its word to stand in
+# for a fetch. Short on purpose: a stamp from last week says the req was open
+# last week, which is not the question.
+_SEEN_FRESH_DAYS = 1
 _TIMEOUT = 12
 _WORKERS = 4  # low: LinkedIn 429s aggressively above this
 
@@ -231,15 +235,28 @@ def main(dry_run: bool = False) -> int:
     # the next sync. Decided rows are kept regardless of link health.
     placeholders = ",".join("?" * len(database.DECIDED_STATUSES))
     rows = [dict(r) for r in con.execute(
-        "SELECT id, company_name, role_title, url FROM job_matches "
+        "SELECT id, company_name, role_title, url, last_seen_at FROM job_matches "
         "WHERE TRIM(COALESCE(url,'')) <> '' "
         f"AND COALESCE(status,'') NOT IN ({placeholders})",
         database.DECIDED_STATUSES,
     ).fetchall()]
 
+    # A board poll that saw this requisition today has already answered the
+    # question this sweep asks, more authoritatively than a fetch of the page
+    # can: the board itself still lists it. `last_seen_at` exists for exactly
+    # this, and until the poll began writing it the pre-filter could never fire.
+    # Kept deliberately short — a stamp from last week says the req was open
+    # last week.
+    fresh_since = (datetime.now() - timedelta(days=_SEEN_FRESH_DAYS)
+                   ).strftime("%Y-%m-%d %H:%M:%S")
+    confirmed = [r for r in rows if (r.get("last_seen_at") or "") >= fresh_since]
+    rows = [r for r in rows if (r.get("last_seen_at") or "") < fresh_since]
+
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    skipped = (f", {len(confirmed)} skipped: a board poll saw them within "
+               f"{_SEEN_FRESH_DAYS}d" if confirmed else "")
     print(f"[{stamp}] dead-link sweep on {db} — checking {len(rows)} posting(s)"
-          f"{' (dry-run)' if dry_run else ''}")
+          f"{skipped}{' (dry-run)' if dry_run else ''}")
 
     dead: list[tuple[dict, str]] = []
     blocked = 0

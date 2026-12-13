@@ -57,11 +57,22 @@ _TIMEOUT = 12
 _WORKERS = 6
 
 # "3-5+ years", "8 or more years", "minimum of 6 years", "at least 5 years"
+_WORD_NUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+             "seven": 7, "eight": 8, "nine": 9, "ten": 10}
 _NUM = re.compile(
     r"(?:minimum(?:\s+of)?\s+|at\s+least\s+)?"
-    r"(?:(\d{1,2})\s*[-–to]{1,3}\s*)?(\d{1,2})\s*(?:\+|or\s+more|plus)?\s*year",
+    r"(?:(\d{1,2})\s*[-–to]{1,3}\s*)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\s*(?:\+|or\s+more|plus)?\s*year",
     re.IGNORECASE,
 )
+
+
+def _as_years(token: str) -> "int | None":
+    """A digit or a word. Novant Health asks for "Minimum two years
+    Technology Product Management", which a digits-only pattern cannot see."""
+    token = (token or "").lower()
+    if token.isdigit():
+        return int(token)
+    return _WORD_NUM.get(token)
 _PREFERRED = re.compile(r"(preferred|nice[- ]to[- ]have|bonus|desired|a plus)", re.IGNORECASE)
 # The requirement must be ABOUT product work, not merely mention the word. Google
 # writes "8 years of work experience using analytics to solve product or business
@@ -69,8 +80,24 @@ _PREFERRED = re.compile(r"(preferred|nice[- ]to[- ]have|bonus|desired|a plus)", 
 # experience. Salesforce writes "8+ years technical program management, product
 # operations" — program management, not product management. Both were false
 # positives until this demanded an actual product-practitioner phrase.
+# "experience" belongs beside the practitioner nouns: Charles Schwab asks for
+# "5+ years of direct product experience" alongside "7-10+ years of professional
+# IT or Product development experience", and without it the real product bar read
+# as generic while the IT one read as nothing. "product development experience"
+# still does not match, because the words are not adjacent — which is the
+# distinction that makes this safe.
 _PRODUCT = re.compile(
-    r"\bproduct\s+(?:management|manager|leadership|owner|strategy)\b", re.IGNORECASE)
+    r"\bproduct\s+(?:management|manager|leadership|owner|strategy|experience)\b",
+    re.IGNORECASE)
+# The degree-conditional alternative. Expedia writes "Bachelor's degree with 8+
+# years of industry product management experience, or a master's degree with 6+
+# years" — the bar is six, and the second branch does not repeat the phrase, so
+# the product matcher only ever saw the eight. Where a branch does repeat it, the
+# existing minimum already wins; this is for where it does not.
+_DEGREE_BRANCH = re.compile(
+    r"\bor\b[^.]{0,60}?\b(?:master|mba|advanced|bachelor|phd|doctorate|graduate)"
+    r"[^.]{0,40}?(\d{1,2})\s*(?:\+|or\s+more|plus)?\s*year",
+    re.IGNORECASE)
 # "PayPal has been revolutionizing commerce globally for more than 25 years" is
 # a company-history sentence, not a requirement.
 _COMPANY_AGE = re.compile(
@@ -86,8 +113,8 @@ def extract(html: str) -> tuple[int | None, int | None, str]:
     evidence = ""
     for m in _NUM.finditer(text):
         lo, hi = m.group(1), m.group(2)
-        years = int(lo or hi)                      # a range means its lower bound
-        if not 1 <= years <= 25:
+        years = _as_years(lo) or _as_years(hi)     # a range means its lower bound
+        if years is None or not 1 <= years <= 25:
             continue
         before = text[max(0, m.start() - 170):m.start()]
         if _PREFERRED.search(before[-170:]):
@@ -102,6 +129,16 @@ def extract(html: str) -> tuple[int | None, int | None, str]:
         # manager" — so 45 characters is enough and 90 is not safe.
         after = text[m.end():m.end() + 45]
         if _PRODUCT.search(after):
+            # "...8+ years of product management experience, or a master's degree
+            # with 6+ years" states one bar twice, and the lower branch is the
+            # bar. Looked for only once the product phrase has matched, and only
+            # just after it, so an unrelated "or" later in the posting cannot
+            # pull the number down.
+            branch = _DEGREE_BRANCH.search(text[m.end():m.end() + 160])
+            if branch:
+                alt = _as_years(branch.group(1))
+                if alt is not None and 1 <= alt < years:
+                    years = alt
             if prod is None or years < prod:
                 prod = years
                 evidence = (before[-70:] + m.group(0) + after[:70]).strip()
@@ -111,6 +148,18 @@ def extract(html: str) -> tuple[int | None, int | None, str]:
 
 
 def _fetch(row: dict) -> tuple[dict, int | None, str, str]:
+    # The body is usually already here. `enrich_sponsorship` stores every
+    # posting it reads on `description_text`, through a reader chain that asks
+    # the ATS API first and falls back to structured data — so the stored text
+    # is both free and better than anything a bare fetch of the page returns.
+    # Re-fetching it spent a request per row and re-read a client-rendered shell
+    # for the boards whose requirements only the API serves.
+    stored = (row.get("description_text") or "").strip()
+    if len(stored) >= 400:
+        prod, gen, evidence = extract(stored)
+        if prod is None:
+            return row, None, "", ("stored, generic %dy only" % gen) if gen else "stored, no requirement found"
+        return row, prod, evidence, "stored"
     try:
         resp = requests.get(row["url"], headers=_UA, timeout=_TIMEOUT)
     except Exception as exc:                       # timeout, DNS, TLS — unreadable
@@ -140,7 +189,7 @@ def main(argv: list[str]) -> int:
     con.row_factory = sqlite3.Row
     where = "" if recheck else " AND years_required IS NULL"
     rows = [dict(r) for r in con.execute(
-        "SELECT id, company_name, role_title, url FROM job_matches "
+        "SELECT id, company_name, role_title, url, description_text FROM job_matches "
         "WHERE TRIM(COALESCE(status,'')) = '' AND TRIM(COALESCE(url,'')) <> ''" + where
         + " ORDER BY id" + (f" LIMIT {limit}" if limit else ""))]
     print(f"reading {len(rows)} posting(s) · cap {flt.max_years_experience}y"

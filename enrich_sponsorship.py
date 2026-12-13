@@ -168,6 +168,33 @@ _OFFER_RE = [re.compile(p) for p in _OFFER]
 _DOC_OFFER_RE = [re.compile(p) for p in _DOC_OFFER]
 
 
+def decoded_text(resp) -> str:
+    """The response body, decoded by what the bytes are rather than what the
+    header omits.
+
+    `requests` falls back to ISO-8859-1 for any `text/*` response whose
+    Content-Type carries no charset, because RFC 2616 said to. Modern pages are
+    UTF-8, so that fallback turns every non-ASCII character into mojibake: an
+    en dash becomes "\u00e2\u20ac\u201c", a curly apostrophe "\u00e2\u20ac\u2122",
+    a registered mark "\u00c2\u00ae".
+
+    Guardant Health's Workday page produced 78 such characters on 2026-12-11,
+    inside the JSON-LD block the posting body is read from, and Visa and Samsung
+    were affected the same day. Five bodies already stored in job_matches carry
+    the damage. It matters twice over: the stored text is what the lens reads,
+    and a sponsorship or years sentence with a dash in it is evidence quoted
+    back to a human.
+
+    Only sniff when the header is silent. A server that states a charset is
+    believed: it knows what it encoded, and overriding a declared legacy
+    encoding would break the handful of pages that really are Latin-1.
+    """
+    content_type = (resp.headers.get("content-type") or "").lower()
+    if "charset" not in content_type:
+        resp.encoding = resp.apparent_encoding or "utf-8"
+    return resp.text
+
+
 def _strip_html(raw: str) -> str:
     # Unescape FIRST. Greenhouse's `content` field arrives HTML-escaped, so
     # stripping tags before unescaping leaves literal "<br>" in the text — which
@@ -311,7 +338,7 @@ def _text_wellfound(url: str):
                         headers=_UA, timeout=_TIMEOUT, allow_redirects=True)
     if resp.status_code != 200:
         return None
-    body = resp.text
+    body = decoded_text(resp)
     parts = []
     label = re.search(r"Visa\s+Sponsorship\s*:?\s*(Not\s+Available|Available)",
                       _strip_html(body), re.IGNORECASE)
@@ -479,7 +506,7 @@ def _fetch(row: dict) -> tuple[dict, str | None, str, str, str]:
             resp = requests.get(url, headers=_UA, timeout=_TIMEOUT, allow_redirects=True)
             if resp.status_code != 200:
                 return row, None, "", f"HTTP {resp.status_code}", ""
-            raw = resp.text
+            raw = decoded_text(resp)
             # Structured data first, page-stripping second. `_strip_chrome`
             # excises neighbouring listings out of a whole careers page; a
             # JSON-LD description is one posting's own text, so running it

@@ -279,6 +279,7 @@ def test_fallback_text_is_cleaned_but_ats_text_is_not(monkeypatch):
 
     class FakeResp:
         status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
         text = LINKEDIN_PAGE
     monkeypatch.setattr(es.requests, "get", lambda *a, **kw: FakeResp())
     _, _, _, via, html_text = es._fetch({"url": "elsewhere", "id": 2})
@@ -297,6 +298,7 @@ def test_a_page_that_is_all_chrome_reads_as_unread_not_silent(monkeypatch):
 
     class FakeResp:
         status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
         text = page
     monkeypatch.setattr(es.requests, "get", lambda *a, **kw: FakeResp())
     _, stance, _, note, text = es._fetch({"url": "u", "id": 1})

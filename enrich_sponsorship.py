@@ -212,6 +212,13 @@ _HOST_GAP = {           # seconds between requests to one host, before widening
 }
 _DEFAULT_GAP = 0.0      # every other host: unchanged behaviour
 _PACE_STEP = 10         # requests to one host before the gap widens by one base
+# Past some gap a host is simply refusing, and more waiting buys nothing. The
+# cap is what makes a backlog run finishable: the first pass over the 181 rows
+# with no stored verdict is 106 Jobright rows, and unbounded widening prices
+# that at 2.2 hours against 1.4 with a ceiling. Calibrated against what has
+# actually worked — 12s read 38 rows on 9 December, 45s cleared the run that
+# failed at 27 — so a minute is comfortably past the observed need.
+_MAX_GAP = 60.0
 
 # Injected so tests do not sleep.
 _sleep = time.sleep
@@ -239,7 +246,7 @@ class _Pacer:
         if not base:
             return 0.0
         widened = base * (1 + self._count.get(key, 0) // _PACE_STEP)
-        return widened * (2 ** self._penalty.get(key, 0))
+        return min(widened * (2 ** self._penalty.get(key, 0)), _MAX_GAP)
 
     def wait(self, host: str) -> None:
         """Block until this host may be asked again, then record the request."""

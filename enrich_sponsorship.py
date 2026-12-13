@@ -74,7 +74,7 @@ import requests
 
 import filters
 from config_loader import load_config
-from posting_page import closed_marker, decoded_text
+from posting_page import closed_marker, decoded_text, parent_organization
 
 ROOT = Path(__file__).resolve().parent
 DB = ROOT / "startup_radar.db"
@@ -897,7 +897,8 @@ def main(argv: list[str]) -> int:
             # stance turned out to be: a posting that says nothing about visas
             # still says everything else, and that is the half the lens reads.
             if text:
-                bodies.append((text[:_TEXT_CAP], row["id"]))
+                bodies.append((text[:_TEXT_CAP],
+                               parent_organization(text) or None, row["id"]))
             if stance is None:
                 unread += 1
                 continue
@@ -926,7 +927,8 @@ def main(argv: list[str]) -> int:
 
     if bodies:
         con.executemany(
-            "UPDATE job_matches SET description_text = ? WHERE id = ?", bodies)
+            "UPDATE job_matches SET description_text = ?, "
+            "parent_company = COALESCE(?, parent_company) WHERE id = ?", bodies)
         # A row that was scored without a body was scored on its title and its
         # city. Clearing the score — and only for the rows whose body this run
         # stored — hands them back to score_lens.py, which by default scores
@@ -935,7 +937,7 @@ def main(argv: list[str]) -> int:
         cur = con.execute(
             "UPDATE job_matches SET lens_tier = NULL, lens_score = NULL, "
             "lens_reasons = '' WHERE id IN (%s)"
-            % ",".join("?" * len(bodies)), [i for _, i in bodies])
+            % ",".join("?" * len(bodies)), [row_id for *_, row_id in bodies])
         con.commit()
         print(f"  stored {len(bodies)} posting body(ies) · "
               f"{cur.rowcount} row(s) reopened for scoring")

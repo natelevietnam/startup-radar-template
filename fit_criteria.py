@@ -213,8 +213,20 @@ _ROLE_MANAGER_LEVEL = (
     "senior director", "sr director", "manager of product",
 )
 # Below the level bar in the other direction.
+#
+# "junior", "jr" and "entry level" were absent, so "Junior Product Manager",
+# "Jr. Product Manager" and "Entry Level Product Manager" each scored the full
+# 25/25 as "Product Manager — exactly the stated target". "graduate" was present
+# but "grad" was not, so "Product Manager, University Grad" scored 25 as well.
+#
+# Deliberately NOT here: a level suffix. "Product Manager I" and "Product
+# Manager II" look junior and are not, on this board's own record — 14 rows
+# carry a numbered level and he has applied to nine of them, at Google, YouTube
+# and Amazon, where PM II is a mid-level IC seat. Demoting those would be
+# scoring a title convention rather than a level.
 _ROLE_JUNIOR = ("associate", "intern", "internship", "graduate", "new grad",
-                "apprentice", "rotational")
+                "apprentice", "rotational", "junior", "jr", "entry level",
+                "university grad")
 # PM-adjacent titles that are not the job: program/project delivery and
 # marketing. Scored low rather than excluded, since the board does surface them.
 _ROLE_OFF_SHAPE = ("program manager", "project manager", "product marketing",

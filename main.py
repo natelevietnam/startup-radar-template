@@ -586,6 +586,14 @@ def run() -> int:
             jobs = board_resolve.poll_resolved()
             print(f"  {len(jobs)} posting(s) across all resolved boards")
 
+            # Stamped from the UNFILTERED list, and before the gates below: the
+            # fact being recorded is "the board still lists this req", which is
+            # true whether or not the row clears the lens floor or the location
+            # gate. Stored rows the poll re-saw are the whole point, and
+            # insert_job_matches skips exactly those.
+            seen = database.mark_seen(jobs)
+            print(f"  {seen} stored row(s) confirmed still on their board")
+
             # The same hard gates every feed goes through. A board hands over
             # everything a company has open, most of which is not a PM role.
             _n = len(jobs)

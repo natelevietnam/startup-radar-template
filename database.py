@@ -1494,6 +1494,73 @@ _OPTIONAL_JOB_COLUMNS = (
     "lens_tier", "lens_score", "lens_reasons",
 )
 
+def mark_seen(jobs: list, when: Optional[str] = None) -> int:
+    """Stamp `last_seen_at` on every stored row one of these postings matches.
+
+    The column has been declared since the board columns landed and nothing has
+    ever written to it — 0 of 2,337 rows — which left its documented purpose
+    unserved: "lets 'is it still open' be answered without a fetch, and gives
+    prune_dead_jobs a cheap pre-filter".
+
+    A poll is the only thing that knows a posting is still on its board, and
+    `insert_job_matches` cannot do this: it skips a row that is already stored,
+    which is exactly the row whose continued presence is the news. So this is
+    called with the same list, after the insert.
+
+    Matched on the board's own identity first — (provider, provider_job_id) —
+    and on the canonical URL otherwise, so a posting reached through a second
+    feed is still recognised. Returns the number of rows stamped.
+    """
+    if not jobs:
+        return 0
+    when = when or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    pairs, urls = [], []
+    for j in jobs:
+        if isinstance(j, JobMatch):
+            continue
+        provider = (j.get("provider") or "").strip()
+        job_id = str(j.get("provider_job_id") or "").strip()
+        if provider and job_id:
+            pairs.append((provider, job_id))
+        curl = canon_url(j.get("url") or "")
+        if curl:
+            urls.append(curl)
+    if not pairs and not urls:
+        return 0
+
+    conn = _connect()
+    try:
+        stamped = set()
+        for chunk in _chunks(pairs, 400):
+            clause = " OR ".join(["(provider = ? AND provider_job_id = ?)"] * len(chunk))
+            flat = [v for pair in chunk for v in pair]
+            stamped.update(r[0] for r in conn.execute(
+                f"SELECT id FROM job_matches WHERE {clause}", flat))
+        if urls:
+            # canon_url is a Python function, so the URL match is done here
+            # rather than in SQL. The table is small enough that one scan beats
+            # teaching SQLite the normalisation.
+            wanted = set(urls)
+            stamped.update(
+                row_id for row_id, u in conn.execute("SELECT id, url FROM job_matches")
+                if canon_url(u or "") in wanted)
+        if not stamped:
+            return 0
+        for chunk in _chunks(sorted(stamped), 400):
+            conn.execute(
+                "UPDATE job_matches SET last_seen_at = ? WHERE id IN (%s)"
+                % ",".join("?" * len(chunk)), (when, *chunk))
+        conn.commit()
+        return len(stamped)
+    finally:
+        conn.close()
+
+
+def _chunks(items: list, size: int):
+    for i in range(0, len(items), size):
+        yield items[i:i + size]
+
+
 def insert_job_matches(jobs: list) -> int:
     if not jobs:
         return 0

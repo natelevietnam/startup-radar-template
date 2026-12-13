@@ -84,7 +84,21 @@ def test_the_penalty_is_capped(monkeypatch):
     pacer, _clock = _paced(monkeypatch)
     for _ in range(20):
         pacer.penalise("jobright.ai")
-    assert pacer.gap("jobright.ai") == 12.0 * 2 ** 4
+    assert pacer.gap("jobright.ai") == es._MAX_GAP
+
+
+def test_the_widened_gap_is_capped(monkeypatch):
+    """Past a point a host is refusing, not rate-limiting, and more waiting buys
+    nothing. Without the cap the 106-row Jobright backlog prices at 2.2 hours."""
+    pacer, _clock = _paced(monkeypatch)
+    pacer._count["jobright.ai"] = 1000
+    assert pacer.gap("jobright.ai") == es._MAX_GAP
+
+
+def test_the_cap_does_not_shorten_a_gap_below_it(monkeypatch):
+    pacer, _clock = _paced(monkeypatch)
+    pacer._count["jobright.ai"] = es._PACE_STEP        # one widening
+    assert pacer.gap("jobright.ai") == 24.0
 
 
 def test_hosts_are_paced_independently(monkeypatch):

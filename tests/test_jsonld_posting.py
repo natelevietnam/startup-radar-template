@@ -95,6 +95,7 @@ def test_fetch_prefers_json_ld_over_stripping_the_page(monkeypatch):
 
     class Resp:
         status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
         text = page
 
     monkeypatch.setattr(es.requests, "get", lambda *a, **k: Resp())
@@ -113,6 +114,7 @@ def test_fetch_falls_back_to_the_page_when_the_posting_block_is_thin(monkeypatch
 
     class Resp:
         status_code = 200
+        headers = {"content-type": "text/html; charset=utf-8"}
         text = page
 
     monkeypatch.setattr(es.requests, "get", lambda *a, **k: Resp())

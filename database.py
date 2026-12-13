@@ -3,6 +3,7 @@
 import difflib
 import re
 import sqlite3
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import (parse_qs, parse_qsl, urlencode, urlparse,
@@ -570,8 +571,33 @@ def company_slug(url: str) -> str:
     return seg[0].lower() if seg and host in _ATS_BOARD_HOSTS else ""
 
 
+# Letters that NFKD does not decompose, because they are not an ASCII letter
+# plus an accent — they are their own letters. Without these, folding would drop
+# them entirely and "Ørsted" would normalise to "rsted".
+_LATIN_FOLD = str.maketrans({
+    "\u00f8": "o", "\u00d8": "O", "\u0142": "l", "\u0141": "L",
+    "\u0111": "d", "\u0110": "D", "\u00fe": "th", "\u00de": "Th",
+    "\u00df": "ss", "\u00e6": "ae", "\u00c6": "AE",
+    "\u0153": "oe", "\u0152": "OE",
+})
+
+
+def fold_latin(value: str) -> str:
+    """ASCII-folded text: accents removed, the letters themselves kept.
+
+    A company name with a diacritic in it was invisible to every name
+    comparison here, because both `_despace` and `canon_company` squash anything
+    outside [a-z0-9] to nothing. "ŌURA" normalised to "ura" against Oura's
+    "oura", so `_boundary_prefix` failed both ways, `same_company_signals`
+    returned 0, and the project's duplicate sweep never looked at the pair.
+    Three rows across two weeks in December were one Oura requisition.
+    """
+    text = unicodedata.normalize("NFKD", (value or "").translate(_LATIN_FOLD))
+    return "".join(ch for ch in text if not unicodedata.combining(ch))
+
+
 def _despace(value: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+    return re.sub(r"[^a-z0-9]", "", fold_latin(value).lower())
 
 
 def _boundary_prefix(short: str, long_: str) -> bool:
@@ -1069,7 +1095,7 @@ _COMPANY_REBRAND = {
 
 def canon_company(company_name: str) -> str:
     """Canonical employer name — punctuation, aliases, suffixes and rebrands out."""
-    c = _COMPANY_TLD.sub("", (company_name or "").strip())
+    c = _COMPANY_TLD.sub("", fold_latin(company_name).strip())
     c = _COMPANY_ALIAS.sub(" ", c)
     c = re.sub(r"[^a-z0-9]+", " ", c.lower())
     c = _COMPANY_SUFFIX.sub(" ", c)

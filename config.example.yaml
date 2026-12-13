@@ -207,8 +207,13 @@ job_matching:
     gate_status: "ready"
 
   # Points per tier. Tier 2 has no entry because it is not implemented.
+  # tier_1 was 40 until 2026-12-13. At 40 the two score populations on a live
+  # board did not overlap at all: across 374 undecided rows nothing without a
+  # taxonomy title had scored above 35, and nothing with tier 1 had scored below
+  # 45. A title decided the ranking outright, and the description signals below
+  # could never overturn one — the opposite of their stated purpose.
   tier_points:
-    tier_1: 40
+    tier_1: 30
     tier_3: 10
 
   # Description signals: how a mislabelled posting gets caught. Scored on the

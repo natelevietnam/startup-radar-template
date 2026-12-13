@@ -99,11 +99,17 @@ SILENT = "silent"
 # Each pattern must express that sponsorship will NOT be provided. Matched
 # against whitespace-collapsed lowercase text, one sentence at a time.
 _REFUSE = [
-    r"\b(are|is|am)?\s*(not|un)able to (provide|offer|sponsor|support)[^.]{0,40}(sponsor|visa)",
+    # `(not\s+|un)able`, not `(not|un)able`: the original matched "unable" and
+    # never "not able", so Roblox's "is not able to sponsor or take over
+    # sponsorship of an employment visa" matched no refusal pattern at all —
+    # and, until the negation guard below, matched an OFFER instead.
+    r"\b(are|is|am)?\s*(not\s+|un)able to (provide|offer|sponsor|support)[^.]{0,40}(sponsor|visa)",
     r"\b(do|does|will|can)\s*n[o']?t\s+(provide|offer|sponsor|support)[^.]{0,40}(sponsor|visa)",
     r"\bwill not sponsor\b",
     r"\bcannot sponsor\b",
-    r"\bno (visa |work )?sponsorship\b",
+    # The qualifiers this list uses everywhere else. "no green card sponsorship"
+    # was read as silence while "no visa sponsorship" was a refusal.
+    r"\bno (visa |work |employment |immigration |green.?card )?sponsorship\b",
     r"\bsponsorship is not (available|offered|provided|possible)\b",
     # The same sentence with the employer's name wedged into it. PayPal writes
     # "Visa Sponsorship through PayPal is not available for this position now
@@ -146,6 +152,15 @@ _OFFER = [
     r"\bwe (offer|provide|support) (visa |work )?sponsorship\b",
     r"\bvisa sponsorship:?\s*(yes|available)\b",
     r"\bwilling to sponsor\b",
+    # A benefits bullet with no verb in it at all. David AI lists "Visa
+    # sponsorship for international candidates across several visa types,
+    # including H-1B transfers, H-1B1, O-1, E-3, and TN" — about as explicit as
+    # an offer gets, and every pattern above wanted either "we <verb>" or the
+    # word "available", so it read as silence at an employer holding three
+    # applications. Anchored on who the sponsorship is for, which is what makes
+    # it an offer rather than a topic heading.
+    r"\b(visa|work|employment|immigration) sponsorship (is )?(offered |available )?"
+    r"for\b[^.]{0,60}\b(international|foreign|non-us|eligible|qualified) (candidates|applicants|hires|employees)\b",
 ]
 
 # A clear offer ANYWHERE in the document beats a sentence-level refusal match.
@@ -274,19 +289,54 @@ def _strip_html(raw: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# Words that turn an offer pattern into its opposite when they sit just before
+# it. The offer list is matched first — a deliberate choice, because it is what
+# keeps a hedge from reading as a refusal — and that made every negated offer a
+# false positive:
+#
+#   "Roblox is not able to sponsor or take over sponsorship of an employment
+#    visa at this time"            read as OFFERED, because "able to sponsor"
+#                                  matched inside "not able to sponsor"
+#   "There is no visa sponsorship available for this position"
+#                                  read as OFFERED at DOCUMENT level, which
+#                                  overrides every refusal sentence in the body
+#
+# "unable to sponsor" and "will not sponsor" were caught only because the offer
+# patterns happen not to match them. That is luck, not design.
+_NEGATION = re.compile(r"\b(not|never|no|cannot|can't|unable|without)\b|n't\b")
+_LOOKBACK = 40
+
+
+def _negated(low: str, start: int) -> bool:
+    """Whether the offer matched at `start` is negated by what precedes it.
+
+    The window stops at the previous sentence boundary, so "We do not require a
+    degree. We do sponsor visas." is still an offer.
+    """
+    window = low[max(0, start - _LOOKBACK):start]
+    cut = max(window.rfind("."), window.rfind("!"), window.rfind("?"),
+              window.rfind(";"), window.rfind("\u2022"))
+    if cut != -1:
+        window = window[cut + 1:]
+    return bool(_NEGATION.search(window))
+
+
 def classify(text: str) -> tuple[str | None, str]:
     """Return (stance, evidence). stance is REFUSED, OFFERED or None."""
     low = re.sub(r"\s+", " ", text or "").lower()
     if "sponsor" not in low:
         return None, ""
     for rx in _DOC_OFFER_RE:
-        m = rx.search(low)
-        if m:
+        for m in rx.finditer(low):
+            if _negated(low, m.start()):
+                continue
             return OFFERED, low[max(0, m.start() - 60):m.end() + 60].strip()
     for sentence in re.split(r"(?<=[.!?;])\s+|•", low):
         if "sponsor" not in sentence:
             continue
-        if any(o.search(sentence) for o in _OFFER_RE):
+        offer = next((m for rx in _OFFER_RE for m in rx.finditer(sentence)
+                      if not _negated(sentence, m.start())), None)
+        if offer is not None:
             return OFFERED, sentence.strip()[:300]
         for rx in _REFUSE_RE:
             if rx.search(sentence):

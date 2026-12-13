@@ -65,6 +65,8 @@ import json
 import re
 import sqlite3
 import sys
+import threading
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -168,6 +170,96 @@ _DOC_OFFER = [
 _REFUSE_RE = [re.compile(p) for p in _REFUSE]
 _OFFER_RE = [re.compile(p) for p in _OFFER]
 _DOC_OFFER_RE = [re.compile(p) for p in _DOC_OFFER]
+
+
+# --- per-host pacing --------------------------------------------------------
+#
+# The pool below runs four workers against whatever mix of hosts a run happens
+# to contain, with no gap between requests to the same one. Most boards do not
+# care. Two do, and they answer a spent budget with a 200:
+#
+#   * jobright.ai serves a bot interstitial — "Security check | Jobright" — once
+#     a rolling request budget is gone. A 12-second gap read every Jobright row
+#     on 9 and 11 December (38 rows, then 17). On 13 December it failed at 27
+#     rows, because that run had already spent the budget re-reading eight
+#     carried rows before it reached the new ones. The gap that cleared it was
+#     45 seconds. So the budget is per session, not per run, and a constant gap
+#     cannot be right for both.
+#   * LinkedIn answers 429 to volume rather than to the request: one paced fetch
+#     reads a job view in full, and a handful in a row do not.
+#
+# Hence a gap that widens as a host's share of the session grows, and doubles
+# the moment a host actually blocks us. Nothing here is clever; it only has to
+# stop a long run from poisoning its own tail.
+_HOST_GAP = {           # seconds between requests to one host, before widening
+    "jobright.ai": 12.0,
+    "linkedin.com": 20.0,
+}
+_DEFAULT_GAP = 0.0      # every other host: unchanged behaviour
+_PACE_STEP = 10         # requests to one host before the gap widens by one base
+
+# Injected so tests do not sleep.
+_sleep = time.sleep
+_clock = time.monotonic
+
+
+class _Pacer:
+    """Minimum gap between requests to one host, widening with the session."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._last: dict = {}
+        self._count: dict = {}
+        self._penalty: dict = {}
+
+    @staticmethod
+    def _key(host: str) -> str:
+        host = (host or "").removeprefix("www.")
+        parts = host.split(".")
+        return ".".join(parts[-2:]) if len(parts) > 2 else host
+
+    def gap(self, host: str) -> float:
+        key = self._key(host)
+        base = _HOST_GAP.get(key, _DEFAULT_GAP)
+        if not base:
+            return 0.0
+        widened = base * (1 + self._count.get(key, 0) // _PACE_STEP)
+        return widened * (2 ** self._penalty.get(key, 0))
+
+    def wait(self, host: str) -> None:
+        """Block until this host may be asked again, then record the request."""
+        key = self._key(host)
+        with self._lock:
+            gap = self.gap(host)
+            self._count[key] = self._count.get(key, 0) + 1
+            now = _clock()
+            last = self._last.get(key)
+            if not gap or last is None:
+                # Never asked, so nothing to wait for. Recorded as "asked now"
+                # rather than compared against a zero sentinel: a monotonic
+                # clock's origin is arbitrary, and on one whose origin is recent
+                # `0.0 + gap` reads as overdue and the first request of the run
+                # sleeps for the whole gap.
+                self._last[key] = now
+                return
+            due = last + gap
+            self._last[key] = max(now, due)
+            delay = due - now
+        if delay > 0:
+            _sleep(delay)
+
+    def penalise(self, host: str) -> None:
+        """This host just blocked us: double its gap for the rest of the session."""
+        key = self._key(host)
+        with self._lock:
+            self._penalty[key] = min(self._penalty.get(key, 0) + 1, 4)
+
+
+_PACER = _Pacer()
+
+# A 200 that is not the posting but the board telling us to go away. Jobright
+# titles it; checking the title avoids reading a login wall as an interstitial.
+_INTERSTITIAL = re.compile(r"(?i)<title[^>]*>[^<]*security check")
 
 
 def _strip_html(raw: str) -> str:
@@ -647,6 +739,8 @@ def _fetch(row: dict) -> tuple[dict, str | None, str, str, str]:
     url = (row.get("url") or "").strip()
     if not url:
         return row, None, "", "no url", ""
+    host = urlparse(url).hostname or ""
+    _PACER.wait(host)
     try:
         via, text = "", ""
         for source in _TEXT_SOURCES:
@@ -657,8 +751,16 @@ def _fetch(row: dict) -> tuple[dict, str | None, str, str, str]:
         if not text:
             resp = requests.get(url, headers=_UA, timeout=_TIMEOUT, allow_redirects=True)
             if resp.status_code != 200:
+                if resp.status_code in (403, 429):
+                    _PACER.penalise(host)
                 return row, None, "", f"HTTP {resp.status_code}", ""
             raw = decoded_text(resp)
+            # A 200 that is the board refusing us, not the posting. Reported as
+            # itself rather than as "too thin", and the host's gap doubles so
+            # the rest of the run does not keep walking into it.
+            if _INTERSTITIAL.search(raw[:4000]):
+                _PACER.penalise(host)
+                return row, None, "", "bot interstitial", ""
             # Structured data first, page-stripping second. `_strip_chrome`
             # excises neighbouring listings out of a whole careers page; a
             # JSON-LD description is one posting's own text, so running it

@@ -16,6 +16,9 @@ fit_dossiers.json
 # these — the suffix comes after the extension (startup_radar.db.bak-2026-09-02)
 # — so without this line a `git add -A` would push the full job database.
 *.db.bak-*
+# fit_dossiers.json is rewritten in place by the artifact generator, which backs
+# it up exactly the way the database does. Same reason, same shape of rule.
+*.json.bak-*
 *.sqlite
 *.sqlite3
 connections.csv

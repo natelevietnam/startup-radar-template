@@ -376,6 +376,74 @@ def _text_workday(url: str):
     return "workday-cxs", _strip_html(json.dumps(payload))
 
 
+# --- schema.org/JobPosting, which most boards publish and none of them mention -
+#
+# A posting page usually carries its own description in a
+# `<script type="application/ld+json">` block, as `schema.org/JobPosting`. That
+# is the employer's text, already separated from the page furniture, and it is
+# the single most productive source on this board: across five cut-list screens
+# it carried 51 of 90 rows on 7 Dec, 26 of 38 on 9 Dec and 12 of 17 on 11 Dec —
+# rows that otherwise stored a nav shell or nothing.
+#
+# `_strip_html` deletes every `<script>` block, so until now the fallback threw
+# this away before looking at it, and PayPal, Jobright, Ericsson and Applied
+# Materials all stored page chrome instead of their postings.
+#
+# Read from HTML already in hand rather than fetching again: `_fetch` has the
+# response, and a second request here would double the traffic on every row no
+# ATS reader claims.
+_LD_BLOCK = re.compile(
+    r'(?is)<script[^>]*type=["\']application/ld\+json["\'][^>]*>(.*?)</script>')
+
+
+def _jsonld_postings(raw: str) -> list:
+    """Every JobPosting object in the page's JSON-LD, however it is nested.
+
+    Boards differ in shape: a bare object, a list of them, or a `@graph` with
+    the posting beside Organization and BreadcrumbList nodes. Walk rather than
+    index, and tolerate a block that does not parse — a page with three blocks,
+    one of them malformed, should still yield the other two.
+    """
+    out = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            kinds = node.get("@type", "")
+            kinds = kinds if isinstance(kinds, list) else [kinds]
+            if any(str(k).lower() == "jobposting" for k in kinds):
+                out.append(node)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    for block in _LD_BLOCK.findall(raw or ""):
+        body = block.strip()
+        for candidate in (html.unescape(body), body):
+            try:
+                walk(json.loads(candidate))
+                break
+            except ValueError:
+                continue
+    return out
+
+
+def _text_jsonld(raw: str):
+    """(via, text) from the page's own structured data, or None.
+
+    Takes HTML, not a URL, so it is testable without the network and costs no
+    extra request. The longest description wins: a page that carries both the
+    posting and a related-jobs node has the posting as the longer of the two.
+    """
+    postings = _jsonld_postings(raw)
+    if not postings:
+        return None
+    best = max((_strip_html(str(p.get("description") or "")) for p in postings),
+               key=len, default="")
+    return ("ld+json", best) if best else None
+
+
 _TEXT_SOURCES = (_text_greenhouse, _text_ashby, _text_smartrecruiters,
                  _text_wellfound, _text_workday)
 
@@ -411,7 +479,17 @@ def _fetch(row: dict) -> tuple[dict, str | None, str, str, str]:
             resp = requests.get(url, headers=_UA, timeout=_TIMEOUT, allow_redirects=True)
             if resp.status_code != 200:
                 return row, None, "", f"HTTP {resp.status_code}", ""
-            via, text = "html", _strip_chrome(_strip_html(resp.text))
+            raw = resp.text
+            # Structured data first, page-stripping second. `_strip_chrome`
+            # excises neighbouring listings out of a whole careers page; a
+            # JSON-LD description is one posting's own text, so running it
+            # through that could only do harm — the same reason the ATS
+            # readers skip it.
+            got = _text_jsonld(raw)
+            if got and len(got[1]) >= 400:
+                via, text = got
+            else:
+                via, text = "html", _strip_chrome(_strip_html(raw))
     except Exception as exc:                       # timeout, DNS, TLS — unreadable
         return row, None, "", type(exc).__name__, ""
 

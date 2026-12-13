@@ -106,3 +106,35 @@ def closed_marker(text: str) -> str | None:
         if marker in low:
             return marker
     return None
+
+
+# --- the parent company a posting names itself ------------------------------
+#
+# Jobright writes a company overview onto every listing, and when the employer
+# is a subsidiary it says so in a fixed phrase: "Udemy is an online learning
+# platform ... It is a sub-organization of Coursera." That sentence is the only
+# place the relationship exists, and it is what identified one Helix
+# monetization requisition arriving twice — once under the parent's name and
+# once under the subsidiary's — on 2026-12-10. Whole-body similarity was 0.87
+# there and 0.26 for the Oura pair the following day, so comparing bodies is not
+# a substitute: the aggregator rewrites prose, and a named relationship does not
+# care.
+#
+# Deliberately narrow. Only this phrasing, only a name, and no attempt to read
+# "acquired by" or "a Meta company" — those appear in prose about customers and
+# investors as often as about the employer.
+_PARENT = re.compile(
+    r"\bis an? (?:sub[- ]?organi[sz]ation|subsidiary) of\s+([A-Z][^.,;]{1,60})",
+    re.IGNORECASE)
+
+
+def parent_organization(text: str) -> str:
+    """The parent company this posting names, or "" if it names none."""
+    m = _PARENT.search(text or "")
+    if not m:
+        return ""
+    name = re.sub(r"\s+", " ", m.group(1)).strip(" .,;:")
+    # A trailing clause rather than a name: "... of Coursera and operates
+    # independently" would otherwise be stored whole.
+    name = re.split(r"\s+(?:and|which|that|whose)\b", name)[0].strip()
+    return name if 1 < len(name) <= 60 else ""

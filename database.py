@@ -93,6 +93,11 @@ _ADDED_COLUMNS = {
         # feeds bury it in prose or omit it. comp_known separates "no range
         # published" from "range published and it is low", which score
         # differently: most startups omit it and must not be penalised for that.
+        # The parent company the posting names in its own text, where it does:
+        # "It is a sub-organization of Coursera". The only place a
+        # parent/subsidiary relationship is written down, and the thing that
+        # identified one requisition arriving under both names.
+        ("parent_company", "TEXT"),
         ("comp_min", "INTEGER"),
         ("comp_max", "INTEGER"),
         ("comp_known", "INTEGER DEFAULT 0"),
@@ -642,6 +647,14 @@ def same_company_signals(a: dict, b: dict) -> int:
     """
     names = (a.get("company_name", ""), b.get("company_name", ""))
     name_link = _boundary_prefix(*names) or _boundary_prefix(names[1], names[0])
+    # A parent/subsidiary pair shares no prefix and no slug: Udemy and Coursera
+    # link only through a sentence in the posting itself. Counted as a name
+    # link, because that is what it is — the employer stating who owns it.
+    if not name_link:
+        pa, pb = a.get("parent_company") or "", b.get("parent_company") or ""
+        name_link = bool(
+            (pa and canon_company(pa) == canon_company(names[1]))
+            or (pb and canon_company(pb) == canon_company(names[0])))
     sa, sb = company_slug(a.get("url", "")), company_slug(b.get("url", ""))
     slug_link = bool(
         (sa and sb and sa == sb)

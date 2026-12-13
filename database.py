@@ -853,6 +853,36 @@ def duplicate_employer_pairs(min_signals: int = 3) -> dict:
     return {"settled": settled, "open": open_pairs}
 
 
+# A Greenhouse job id is globally unique, so the host it was reached through is
+# not part of the posting's identity. The board publishes the same requisition at
+# boards.greenhouse.io/<token>/jobs/<id>, at job-boards.greenhouse.io, and at the
+# employer's own careers page as ?gh_jid=<id> — and 83 rows on this board arrived
+# by that last route, each keyed to its employer's hostname and therefore unable
+# to collide with the same req arriving any other way.
+_GLOBAL_ID_HOSTS = ("greenhouse.io",)
+
+
+def requisition_key(url: str) -> tuple:
+    """(scope, requisition id) for a posting URL, or ("", "") when it has none.
+
+    `scope` is normally the ATS host, because a req id means nothing outside the
+    board that issued it. For Greenhouse it is the string "greenhouse": the id
+    is global, and keying it to a host splits one requisition across every
+    spelling of its URL.
+    """
+    req = requisition_id(url)
+    if not req:
+        return "", ""
+    host = _ats_host(url)
+    try:
+        query = parse_qs(urlparse(url or "").query)
+    except ValueError:
+        query = {}
+    if query.get("gh_jid") or any(host.endswith(h) for h in _GLOBAL_ID_HOSTS):
+        return "greenhouse", req
+    return host, req
+
+
 def get_existing_req_ids() -> set:
     """(ATS host, requisition id) pairs already stored, at any status.
 
@@ -870,9 +900,9 @@ def get_existing_req_ids() -> set:
         conn.close()
     out = set()
     for (u,) in rows:
-        host, req = _ats_host(u), requisition_id(u)
-        if host and req:
-            out.add((host, req))
+        scope, req = requisition_key(u)
+        if scope and req:
+            out.add((scope, req))
     return out
 
 
@@ -1273,9 +1303,12 @@ def requisition_id(url: str) -> str:
         if q.get(k):
             return q[k][0]
     path = (parts.path or "").rstrip("/")
-    m = re.search(r"_R-?(\d{4,})(?:-\d+)?$", path)
+    # Workday's own forms: "_R-10400472", "_R10400472" and "_REF091280W" — Visa
+    # uses the last, which the digits-only pattern missed entirely, so two Visa
+    # postings both yielded "" and the same-host guard could not fire.
+    m = re.search(r"_(R(?:EF)?-?\w*?\d{4,}\w*?)(?:-\d+)?$", path, re.IGNORECASE)
     if m:
-        return "R" + m.group(1)
+        return m.group(1).upper().replace("-", "")
     m = re.search(r"/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$", path)
     if m:
         return m.group(1)
@@ -1548,7 +1581,7 @@ def insert_job_matches(jobs: list) -> int:
             # Computed outside the undecided branch: it is recorded for every
             # row that inserts, including one arriving with a status already
             # set, so a later undecided arrival of the same posting is caught.
-            creq = (_ats_host(values[4]), requisition_id(values[4]))
+            creq = requisition_key(values[4])
             if not (values[7] or "").strip():
                 if ckey in decided or (curl and curl in decided_urls):
                     continue

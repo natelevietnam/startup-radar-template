@@ -303,3 +303,28 @@ def test_a_page_that_is_all_chrome_reads_as_unread_not_silent(monkeypatch):
     monkeypatch.setattr(es.requests, "get", lambda *a, **kw: FakeResp())
     _, stance, _, note, text = es._fetch({"url": "u", "id": 1})
     assert stance is None and "too thin" in note and text == ""
+
+
+# --- a run's budget goes to the newest rows, and closed ones are named -----
+def test_limit_reads_the_newest_rows_first(db, monkeypatch):
+    seed(db, [{"co": "Old", "url": "u1"}, {"co": "New", "url": "u2"}])
+    use_body(monkeypatch, {"u1": REAL_BODY, "u2": REAL_BODY})
+    require_sponsorship(monkeypatch)
+
+    es.main(["--limit", "1"])
+    rows = read(db)
+    assert "forward deployed" in rows["New"]["description_text"]
+    assert rows["Old"]["description_text"] == ""
+
+
+def test_a_closed_posting_is_reported_not_counted_unreadable(db, monkeypatch, capsys):
+    seed(db, [{"co": "Gone", "url": "u1"}])
+    monkeypatch.setattr(es, "_fetch",
+                        lambda row: (row, None, "", "closed: this job has closed", ""))
+    require_sponsorship(monkeypatch)
+
+    es.main([])
+    out = capsys.readouterr().out
+    assert "unreadable: 0" in out and "closed: 1" in out
+    assert "Gone" in out
+    assert read(db)["Gone"]["status"] == ""      # reported, never removed

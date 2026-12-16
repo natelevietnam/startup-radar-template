@@ -5,7 +5,7 @@ scratchpad has been pruned empty four times. Anything the review record has
 settled therefore belongs here, imported by the round's verify step, rather
 than in a comment in a script that will not exist next week.
 
-One rule so far.
+Two rules so far, and one exemption carved out of the second.
 
 A STATED EXPERIENCE BAR BELOW THE TARGET BAND IS NOT A CUT REASON.
 
@@ -39,6 +39,8 @@ reported, not acted on.
 """
 
 from __future__ import annotations
+
+import re
 
 from config_loader import load_config
 
@@ -78,6 +80,40 @@ SETTLED_LINES = {
 }
 
 
+# Titles a settled line may NOT cut on its own.
+#
+# 2026-12-16: he kept 3237 BCG X, an unmarked cut on the consultancy line that
+# had been settled three days earlier, and gave the reason himself — "BCG X
+# should be eligible based on the title AI Product Manager so it should not be
+# cut". The flag I wrote had already argued against the cut in its own last
+# sentence ("at lens score 53 this was the highest-scoring arrival of the
+# week"), which is the self-arguing-flag pattern the review record keeps
+# finding.
+#
+# The exemption is deliberately NOT "an AI Product Manager title is never
+# cut". On 2026-12-16 the board carried 56 rows with that title: 19 are
+# applications, more than any other title shape, and 14 have been filed from
+# cut lists with no reversal (3252 Infinite Computer Solutions, 3169 Cotiviti,
+# 3124 EY, 3108 Baylor Scott & White, 3075 R Systems, 2738 Mindsoft and 2394
+# Bungalow among them). He took 3252 in the same review that kept BCG X, on a
+# bar naming the craft as interchangeable ("Business Analyst, Product Manager,
+# or similar role"). So the title is the strongest signal on the board AND it
+# has been cut through repeatedly; he chose the narrow reading: the settled
+# line alone is not enough against it, and an independent objection still cuts.
+#
+# So a round cutting such a row must name its second objection in `second`.
+# That key exists to make the screen write the objection down, not to let it
+# assert one: "the consultancy line, again" is not a second objection.
+PROTECTED_TITLES = (
+    re.compile(r"\bA\.?I\.?\s+(?:product\s+manager|pm)\b", re.I),
+)
+
+
+def protected_title(role: str | None) -> bool:
+    """True if a settled line cannot cut this title without a second reason."""
+    return any(p.search(role or "") for p in PROTECTED_TITLES)
+
+
 def band_floor(cfg: dict | None = None) -> int | None:
     """The bottom of the target band — the bar this rule is about."""
     targets = (cfg or load_config()).get("targets", {}) or {}
@@ -89,9 +125,11 @@ def violations(cuts) -> list[str]:
     """Return one message per cut that breaks a rule here.
 
     `cuts` is any iterable of mappings carrying at least `id` and `bucket`;
-    the round's own row table is passed straight in. Two optional keys are
+    the round's own row table is passed straight in. Four optional keys are
     read where a round supplies them: `line`, naming a settled line from
-    SETTLED_LINES, and `judgment`, the round's own mark.
+    SETTLED_LINES; `judgment`, the round's own mark; `role`, the posting's
+    title; and `second`, the independent objection a settled line needs
+    before it may cut a PROTECTED_TITLES row.
     """
     out = []
     for cut in cuts:
@@ -103,6 +141,13 @@ def violations(cuts) -> list[str]:
         if line and line not in SETTLED_LINES:
             out.append("%s: %r is not a settled line — the record settles a "
                        "line, a round does not" % (cut.get("id"), line))
+        elif line and protected_title(cut.get("role")) \
+                and not str(cut.get("second") or "").strip():
+            out.append("%s: %r is an AI Product Manager title, so the %s line "
+                       "cannot cut it on its own — name the independent "
+                       "objection in `second`, or let the row stand (3237 BCG "
+                       "X, kept 2026-12-16)" % (
+                           cut.get("id"), str(cut.get("role") or ""), line))
         elif line and cut.get("judgment"):
             out.append("%s: the %s line is settled, so this cut must not carry "
                        "a judgement mark — %s" % (

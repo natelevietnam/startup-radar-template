@@ -887,10 +887,14 @@ def main(argv: list[str]) -> int:
     rows = [dict(r) for r in con.execute(
         "SELECT id, company_name, role_title, url FROM job_matches "
         "WHERE TRIM(COALESCE(status,'')) = '' AND TRIM(COALESCE(url,'')) <> ''" + where
-        + " ORDER BY id" + (f" LIMIT {limit}" if limit else ""))]
+        # Newest first. Oldest-first let a run's whole --limit go to the same
+        # stale rows every time: on 16 December all 60 of the oldest were
+        # closed Jobright postings, so the run read nothing and the week's new
+        # rows were never reached.
+        + " ORDER BY id DESC" + (f" LIMIT {limit}" if limit else ""))]
     print(f"reading {len(rows)} posting(s){' (dry-run)' if dry else ''}")
 
-    found, refused, bodies, unread = [], [], [], 0
+    found, refused, bodies, closed, unread = [], [], [], [], 0
     with cf.ThreadPoolExecutor(max_workers=_WORKERS) as ex:
         for row, stance, evidence, note, text in ex.map(_fetch, rows):
             # Kept whenever a body was actually read, independently of what the
@@ -899,7 +903,10 @@ def main(argv: list[str]) -> int:
             if text:
                 bodies.append((text[:_TEXT_CAP], row["id"]))
             if stance is None:
-                unread += 1
+                if note.startswith("closed:"):
+                    closed.append(row)
+                else:
+                    unread += 1
                 continue
             found.append((row, stance, evidence))
             if flt.sponsorship_excluded(stance):
@@ -907,7 +914,13 @@ def main(argv: list[str]) -> int:
 
     silent = sum(1 for _, s, _ in found if s == SILENT)
     print(f"  read: {len(found)} ({silent} said nothing) · unreadable: {unread} · "
-          f"explicit refusals: {len(refused)}")
+          f"closed: {len(closed)} · explicit refusals: {len(refused)}")
+    # A closed posting is not a failed read, and it is not this pass's to
+    # delete: removing rows from the board stays a reviewed step.
+    if closed:
+        print("  closed postings still on the board (remove after review):")
+        for row in closed:
+            print(f"    #{row['id']} {row['company_name'][:22]:<22} {row['role_title'][:40]}")
     print(f"  bodies read: {len(bodies)}"
           + (" (not stored — dry-run)" if dry else ""))
     for row, evidence in refused:

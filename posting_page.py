@@ -9,6 +9,7 @@ importing the other, so they live here.
 
 from __future__ import annotations
 
+import html
 import re
 
 # --- decoding ---------------------------------------------------------------
@@ -39,6 +40,26 @@ def decoded_text(resp) -> str:
     if "charset" not in content_type:
         resp.encoding = resp.apparent_encoding or "utf-8"
     return resp.text
+
+
+# --- what a reader of the page would see --------------------------------------
+
+_UNSEEN = re.compile(
+    r"(?is)<!--.*?-->|<(script|style|template|noscript)\b[^>]*>.*?(?:</\1\s*>|\Z)")
+
+
+def visible_text(raw: str) -> str:
+    """Page text with scripts, styles, templates and comments removed.
+
+    Instacart's careers pages ship every UI string the site can show, so a live
+    posting carries `"pageNotFound":"Page not found"` inside a script. Matching
+    closed markers on raw HTML read that as a dead posting (2026-12-17).
+
+    Blocks go before entities are decoded: an escaped "&lt;script&gt;" in a
+    posting is prose, and decoding first would turn it into a tag to remove.
+    """
+    text = re.sub(r"<[^>]+>", " ", _UNSEEN.sub(" ", raw or ""))
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
 # --- a page that says the posting is gone ------------------------------------

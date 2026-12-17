@@ -26,7 +26,7 @@ import requests
 
 import database
 from config_loader import load_config
-from posting_page import closed_marker, decoded_text
+from posting_page import closed_marker, decoded_text, visible_text
 
 _UA = {
     "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -76,6 +76,53 @@ def _probe_greenhouse(url: str):
     if resp.status_code == 200:
         return False, "greenhouse-api live"
     return None
+
+
+# Host labels that name a careers site rather than a company. A Greenhouse board
+# could exist under any of them, and it would be somebody else's.
+_GENERIC_LABELS = {"www", "careers", "career", "jobs", "job", "apply", "boards"}
+
+
+def _site(host: str) -> str:
+    """"careers.airbnb.com" -> "airbnb.com"."""
+    return ".".join((host or "").lower().split(".")[-2:])
+
+
+def _probe_greenhouse_jid(url: str):
+    """A company's own careers page that carries a Greenhouse `gh_jid`.
+
+    The URL gives the job id but usually not the board token, so the token is
+    guessed from the host. A 200 settles it: the job is live. A 404 counts as
+    dead only if that board's listed jobs link back to this same site, because
+    a guess can also land on another company's board, where every one of our
+    ids is a 404.
+    """
+    parsed = urlparse(url)
+    query = parse_qs(parsed.query)
+    job_id = (query.get("gh_jid") or [""])[0]
+    if not job_id.isdigit():
+        return None
+    host = (parsed.hostname or "").lower()
+    labels = [host.split(".")[0], _site(host).split(".")[0]]
+    tokens = [(query.get("board") or [""])[0]]
+    for label in labels:
+        if label not in _GENERIC_LABELS:
+            tokens += [label, label + "systems"]     # sambanova -> sambanovasystems
+
+    gone = None
+    for token in dict.fromkeys(t for t in tokens if re.fullmatch(r"[\w-]+", t)):
+        base = f"https://boards-api.greenhouse.io/v1/boards/{token}/jobs"
+        resp = requests.get(f"{base}/{job_id}", headers=_UA, timeout=_TIMEOUT)
+        if resp.status_code == 200:
+            return False, f"greenhouse-jid/{token} live"
+        if resp.status_code != 404 or gone:
+            continue
+        board = requests.get(base, headers=_UA, timeout=_TIMEOUT)
+        if board.status_code == 200 and any(
+                _site(urlparse(job.get("absolute_url") or "").hostname) == _site(host)
+                for job in board.json().get("jobs", [])):
+            gone = True, f"greenhouse-jid/{token} 404"
+    return gone
 
 
 def _probe_ashby(url: str):
@@ -167,7 +214,7 @@ def _probe_linkedin(url: str):
         if resp.status_code in (404, 410):
             return True, f"linkedin HTTP {resp.status_code}"
         if resp.status_code == 200:
-            marker = closed_marker(decoded_text(resp)[:200_000])
+            marker = closed_marker(visible_text(decoded_text(resp))[:200_000])
             if marker:
                 return True, f"linkedin 200 but '{marker}'"
             # Deliberately not "...live": see the docstring. Absence of a
@@ -177,8 +224,8 @@ def _probe_linkedin(url: str):
     return None  # still throttled — unconfirmed, keep
 
 
-_PROBES = (_probe_greenhouse, _probe_ashby, _probe_smartrecruiters, _probe_wellfound,
-           _probe_linkedin)
+_PROBES = (_probe_greenhouse, _probe_greenhouse_jid, _probe_ashby,
+           _probe_smartrecruiters, _probe_wellfound, _probe_linkedin)
 
 
 def _db_path() -> str:
@@ -211,7 +258,7 @@ def _classify(row: dict) -> tuple[dict, bool, str]:
             # the resulting page is a healthy 200 with no closed-marker text.
             if "error=true" in resp.url:
                 return row, True, "redirected to board index (error=true)"
-            marker = closed_marker(decoded_text(resp)[:200_000])
+            marker = closed_marker(visible_text(decoded_text(resp))[:200_000])
             if marker:
                 return row, True, f"200 but '{marker}'"
             return row, False, "HTTP 200"
